@@ -57,6 +57,7 @@ app.use('/api/categories', require('./routes/categoryRoutes'));
 app.use('/api/menu-items', require('./routes/menuImageRoutes'));
 app.use('/api/menu-items', require('./routes/menuRoutes'));
 app.use('/api/menu-settings', require('./routes/menuSettingsRoutes'));
+app.use('/api/restaurant', require('./routes/restaurantProfileRoutes'));
 
 // Example mount points — uncomment as each batch is delivered:
 // app.use('/api/v1/auth',        require('./routes/auth.routes'));
