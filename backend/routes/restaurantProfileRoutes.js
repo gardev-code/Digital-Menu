@@ -3,10 +3,12 @@
 const { Router }    = require('express');
 const authMiddleware = require('../middleware/authMiddleware');
 const roleMiddleware = require('../middleware/roleMiddleware');
-const restaurantProfileController = require('../controllers/restaurantProfileController');
+const ctrl           = require('../controllers/restaurantProfileController');
+
+
 const {
-  logoUploadMiddleware,
-  coverUploadMiddleware,
+  uploadLogo,
+  uploadCover,
 } = require('../middleware/restaurantProfileUploadMiddleware');
 
 // ─────────────────────────────────────────────
@@ -16,100 +18,42 @@ const {
 // Register in app.js:
 //   app.use('/api/restaurant', require('./routes/restaurantProfileRoutes'));
 //
-// Authorization:
-//   POST   /profile              → restaurant only
-//   GET    /profile              → restaurant + super_admin
-//   PUT    /profile              → restaurant only
-//   POST   /profile/logo         → restaurant only
-//   POST   /profile/cover-image  → restaurant only
-//   DELETE /profile/logo         → restaurant only
-//   DELETE /profile/cover-image  → restaurant only
-//
-// restaurant_id is NEVER sourced from the client.
-// Always resolved server-side from the JWT.
+// All routes require JWT.
+// Write routes require restaurant role.
+// Super admin can GET profile with ?restaurant_id.
 // ─────────────────────────────────────────────
 
 const router = Router();
-
-// All routes require a valid JWT
 router.use(authMiddleware);
 
-/**
- * POST /api/restaurant/profile
- * Create a new restaurant profile.
- * Body: { description_en?, description_am?, business_type?,
- *         country?, city?, address? }
- */
-router.post(
-  '/profile',
-  roleMiddleware('restaurant'),
-  restaurantProfileController.createProfile
-);
+// ── Profile ───────────────────────────────────
+router.get('/profile',    roleMiddleware('restaurant', 'super_admin'), ctrl.getProfile);
+router.put('/profile',    roleMiddleware('restaurant'),                ctrl.updateProfile);
 
-/**
- * GET /api/restaurant/profile
- * Restaurant: returns own profile.
- * Super Admin: returns all profiles (supports ?restaurant_id, ?city, ?is_open).
- */
-router.get(
-  '/profile',
-  roleMiddleware('restaurant', 'super_admin'),
-  restaurantProfileController.getProfile
-);
+// ── Branding ──────────────────────────────────
+router.get('/profile/branding', roleMiddleware('restaurant'),         ctrl.getBranding);
+router.put('/profile/branding', roleMiddleware('restaurant'),         ctrl.updateBranding);
 
-/**
- * PUT /api/restaurant/profile
- * Update the authenticated restaurant's profile.
- * Body: any combination of updatable fields.
- */
-router.put(
-  '/profile',
-  roleMiddleware('restaurant'),
-  restaurantProfileController.updateProfile
-);
+// ── Working Hours ─────────────────────────────
+router.get('/profile/hours', roleMiddleware('restaurant'),            ctrl.getWorkingHours);
+router.put('/profile/hours', roleMiddleware('restaurant'),            ctrl.updateWorkingHours);
 
-/**
- * POST /api/restaurant/profile/logo
- * Upload or replace the restaurant logo.
- * Form-data field: logo
- */
+// ── Logo ──────────────────────────────────────
 router.post(
   '/profile/logo',
   roleMiddleware('restaurant'),
-  logoUploadMiddleware,
-  restaurantProfileController.uploadLogo
+  uploadLogo.single('logo'),
+  ctrl.uploadLogo
 );
+router.delete('/profile/logo', roleMiddleware('restaurant'),                        ctrl.deleteLogo);
 
-/**
- * POST /api/restaurant/profile/cover-image
- * Upload or replace the restaurant cover image.
- * Form-data field: cover_image
- */
+// ── Cover Image ───────────────────────────────
 router.post(
-  '/profile/cover-image',
+  '/profile/cover',
   roleMiddleware('restaurant'),
-  coverUploadMiddleware,
-  restaurantProfileController.uploadCoverImage
+  uploadCover.single('cover'),
+  ctrl.uploadCover
 );
-
-/**
- * DELETE /api/restaurant/profile/logo
- * Delete the restaurant logo and clear logo_url.
- */
-router.delete(
-  '/profile/logo',
-  roleMiddleware('restaurant'),
-  restaurantProfileController.deleteLogo
-);
-
-/**
- * DELETE /api/restaurant/profile/cover-image
- * Delete the cover image and clear cover_image_url.
- */
-router.delete(
-  '/profile/cover-image',
-  roleMiddleware('restaurant'),
-  restaurantProfileController.deleteCoverImage
-);
+router.delete('/profile/cover', roleMiddleware('restaurant'),                        ctrl.deleteCover);
 
 module.exports = router;

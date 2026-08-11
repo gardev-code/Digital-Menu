@@ -37,8 +37,6 @@ pids/
 *.pid
 *.seed
 
-# Uploaded files
-backend/uploads/
-
-# Uploaded images
-backend/uploads/
+# User-uploaded files — never commit runtime uploads
+backend/uploads/*
+!backend/uploads/.gitkeep
