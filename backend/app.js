@@ -57,12 +57,12 @@ app.use('/api/categories', require('./routes/categoryRoutes'));
 app.use('/api/menu-items', require('./routes/menuImageRoutes'));
 app.use('/api/menu-items', require('./routes/menuRoutes'));
 app.use('/api/menu-settings', require('./routes/menuSettingsRoutes'));
+ app.use('/api/restaurants', require('./routes/restaurantRoutes'));
 app.use('/api/restaurant', require('./routes/restaurantProfileRoutes'));
 
 // Example mount points — uncomment as each batch is delivered:
 // app.use('/api/v1/auth',        require('./routes/auth.routes'));
 // app.use('/api/v1/admin',       require('./routes/admin.routes'));
- app.use('/api/restaurants', require('./routes/restaurantRoutes'));
 // app.use('/api/v1/menus',       require('./routes/menu.routes'));
 // app.use('/api/v1/qr',          require('./routes/qr.routes'));
 

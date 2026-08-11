@@ -5,131 +5,47 @@ const path = require('path');
 
 const RestaurantModel        = require('../models/RestaurantModel');
 const RestaurantProfileModel = require('../models/RestaurantProfileModel');
-const { validateCreate, validateUpdate } = require('../validators/restaurantProfileValidator');
+const {
+  validateProfile,
+  validateBranding,
+  validateWorkingHours,
+  validateCreateProfile,
+} = require('../validators/restaurantProfileValidator');
 const { LOGO_DIR, COVER_DIR } = require('../config/restaurantProfileUpload');
 
 // ─────────────────────────────────────────────
 // restaurantProfileController
 //
-// Handles all restaurant profile and branding
-// management requests.
+// Handles profile, branding, working hours,
+// logo, and cover image management.
 //
-// MULTI-TENANCY: restaurant_id is ALWAYS resolved
-// server-side from the JWT — never from the client.
-//
-// FILE SAFETY: physical files are always deleted
-// on replace or remove to prevent orphaned files.
+// MULTI-TENANCY: restaurant_id always resolved
+// from JWT — never from the client.
 // ─────────────────────────────────────────────
 
-// ── Internal helpers ──────────────────────────
+// ── Helpers ───────────────────────────────────
 
-/**
- * Resolve the restaurant linked to the authenticated user.
- * @param {number} userId - req.user.id (from JWT)
- * @returns {Promise<Object|null>}
- */
 const getRestaurantForUser = async (userId) => {
   const all = await RestaurantModel.getAllRestaurants();
   return all.find(r => r.user_id === userId) || null;
 };
 
-/**
- * Build the public-facing URL from a filename.
- * @param {string} filename
- * @param {string} type - 'logos'
- * @returns {string}
- */
-const buildFileUrl = (filename, type = 'logos') => {
-  return `/uploads/${type}/${filename}`;
-};
+const buildFileUrl = (filename, folder = 'logos') =>
+  `/uploads/${folder}/${filename}`;
 
-/**
- * Safely delete a physical file.
- * Does not throw if the file is already missing.
- * @param {string} fileUrl - stored URL value
- * @param {string} dir     - physical directory
- */
 const deletePhysicalFile = (fileUrl, dir) => {
   if (!fileUrl) return;
   try {
     const filename = path.basename(fileUrl);
     const filePath = path.join(dir, filename);
-    if (fs.existsSync(filePath)) {
-      fs.unlinkSync(filePath);
-    }
+    if (fs.existsSync(filePath)) fs.unlinkSync(filePath);
   } catch (err) {
-    console.error('[Profile] Failed to delete physical file:', err.message);
+    console.error('[Profile] File delete error:', err.message);
   }
 };
 
-// ─────────────────────────────────────────────
-// createProfile
-// POST /api/restaurant/profile
-// ─────────────────────────────────────────────
-
-/**
- * Create a new restaurant profile.
- * restaurant_id is resolved from JWT — never from client.
- * Rejects with 409 if profile already exists.
- */
-const createProfile = async (req, res, next) => {
-  try {
-    // ── 1. Resolve restaurant ─────────────────
-    const restaurant = await getRestaurantForUser(req.user.id);
-    if (!restaurant) {
-      return res.status(404).json({
-        success: false,
-        message: 'Restaurant account not found. Please contact your administrator.',
-      });
-    }
-
-    // ── 2. Check if profile already exists ────
-    const existing = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
-    if (existing) {
-      return res.status(409).json({
-        success: false,
-        message: 'A profile already exists for this restaurant. Use PUT to update it.',
-      });
-    }
-
-    // ── 3. Validate input ─────────────────────
-    const validationError = validateCreate(req.body);
-    if (validationError) {
-      return res.status(400).json({ success: false, message: validationError });
-    }
-
-    const {
-      description_en, description_am,
-      business_type, country, city, address,
-    } = req.body;
-
-    // ── 4. Create profile ─────────────────────
-    const profile = await RestaurantProfileModel.create({
-      restaurant_id:  restaurant.id,
-      description_en: description_en ? description_en.trim() : null,
-      description_am: description_am ? description_am.trim() : null,
-      business_type:  business_type  ? business_type.trim()  : null,
-      country:        country        ? country.trim()        : null,
-      city:           city           ? city.trim()           : null,
-      address:        address        ? address.trim()        : null,
-    });
-
-    return res.status(201).json({
-      success: true,
-      message: 'Restaurant profile created successfully.',
-      data:    profile,
-    });
-
-  } catch (err) {
-    // Unique constraint violation — profile already exists
-    if (err.code === '23505') {
-      return res.status(409).json({
-        success: false,
-        message: 'A profile already exists for this restaurant.',
-      });
-    }
-    next(err);
-  }
+const cleanupUpload = (file) => {
+  if (file) deletePhysicalFile(buildFileUrl(file.filename), LOGO_DIR);
 };
 
 // ─────────────────────────────────────────────
@@ -137,61 +53,56 @@ const createProfile = async (req, res, next) => {
 // GET /api/restaurant/profile
 // ─────────────────────────────────────────────
 
-/**
- * Return the authenticated restaurant's profile.
- * Super admin may pass ?restaurant_id to view any profile.
- */
 const getProfile = async (req, res, next) => {
   try {
     const { role } = req.user;
-    let profile;
 
     if (role === 'restaurant') {
       const restaurant = await getRestaurantForUser(req.user.id);
       if (!restaurant) {
         return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
       }
-      profile = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
 
-    } else if (role === 'super_admin') {
+      let profile = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
+
+      // Auto-create empty profile if none exists
+      if (!profile) {
+        profile = await RestaurantProfileModel.create(restaurant.id);
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: 'Profile retrieved successfully.',
+        data:    profile,
+      });
+    }
+
+    if (role === 'super_admin') {
       if (req.query.restaurant_id) {
         const rid = parseInt(req.query.restaurant_id, 10);
         if (isNaN(rid) || rid < 1) {
           return res.status(400).json({ success: false, message: 'Invalid restaurant_id.' });
         }
-        profile = await RestaurantProfileModel.findByRestaurantId(rid);
-      } else {
-        // No filter — return all profiles
-        const filters = {};
-        if (req.query.city)    filters.city    = req.query.city;
-        if (req.query.is_open) filters.is_open = req.query.is_open === 'true';
-
-        const profiles = await RestaurantProfileModel.findAll(filters);
-        return res.status(200).json({
-          success: true,
-          message: 'Restaurant profiles retrieved successfully.',
-          count:   profiles.length,
-          data:    profiles,
-        });
+        const profile = await RestaurantProfileModel.findByRestaurantId(rid);
+        if (!profile) {
+          return res.status(404).json({ success: false, message: 'Profile not found for this restaurant.' });
+        }
+        return res.status(200).json({ success: true, message: 'Profile retrieved successfully.', data: profile });
       }
-    }
 
-    if (!profile) {
-      return res.status(404).json({
-        success: false,
-        message: 'Restaurant profile not found. Create one first.',
+      const profiles = await RestaurantProfileModel.findAll({
+        city:    req.query.city    || null,
+        country: req.query.country || null,
+      });
+      return res.status(200).json({
+        success: true,
+        message: 'Profiles retrieved successfully.',
+        count:   profiles.length,
+        data:    profiles,
       });
     }
 
-    return res.status(200).json({
-      success: true,
-      message: 'Restaurant profile retrieved successfully.',
-      data:    profile,
-    });
-
-  } catch (err) {
-    next(err);
-  }
+  } catch (err) { next(err); }
 };
 
 // ─────────────────────────────────────────────
@@ -199,10 +110,6 @@ const getProfile = async (req, res, next) => {
 // PUT /api/restaurant/profile
 // ─────────────────────────────────────────────
 
-/**
- * Update the authenticated restaurant's profile.
- * Only provided fields are changed.
- */
 const updateProfile = async (req, res, next) => {
   try {
     const restaurant = await getRestaurantForUser(req.user.id);
@@ -210,71 +117,185 @@ const updateProfile = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
     }
 
-    // Ensure profile exists before updating
-    const existing = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
-    if (!existing) {
-      return res.status(404).json({
-        success: false,
-        message: 'Restaurant profile not found. Create one first using POST /api/restaurant/profile.',
-      });
-    }
-
-    // Validate input
-    const validationError = validateUpdate(req.body);
+    const validationError = validateProfile(req.body);
     if (validationError) {
       return res.status(400).json({ success: false, message: validationError });
     }
 
-    // Build fields object — trim strings where appropriate
-    const stringFields = [
-      'description_en', 'description_am', 'business_type',
-      'country', 'city', 'address',
-      'google_maps_url', 'website_url',
-      'facebook_url', 'instagram_url',
-      'tiktok_url', 'telegram_url', 'whatsapp_number',
-      'primary_color', 'secondary_color',
+    // Auto-create profile if missing
+    let existing = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
+    if (!existing) await RestaurantProfileModel.create(restaurant.id);
+
+    const allowedFields = [
+      'description_en','description_am','slogan_en','slogan_am',
+      'business_type','website_url','whatsapp_number',
+      'facebook_url','instagram_url','tiktok_url','telegram_url',
+      'address','city','state_region','country','postal_code',
+      'timezone','latitude','longitude','google_maps_url',
+      'supported_languages','default_language','currency',
     ];
 
     const fields = {};
-
-    for (const key of stringFields) {
+    for (const key of allowedFields) {
       if (req.body[key] !== undefined) {
-        fields[key] = req.body[key] !== null ? String(req.body[key]).trim() : null;
+        fields[key] = typeof req.body[key] === 'string'
+          ? req.body[key].trim()
+          : req.body[key];
       }
     }
 
-    // Numeric fields
-    if (req.body.latitude !== undefined) {
-      fields.latitude = req.body.latitude !== null ? parseFloat(req.body.latitude) : null;
-    }
-    if (req.body.longitude !== undefined) {
-      fields.longitude = req.body.longitude !== null ? parseFloat(req.body.longitude) : null;
-    }
+    if (fields.latitude  !== undefined) fields.latitude  = parseFloat(fields.latitude);
+    if (fields.longitude !== undefined) fields.longitude = parseFloat(fields.longitude);
 
-    // Boolean
-    if (req.body.is_open !== undefined) {
-      fields.is_open = req.body.is_open;
-    }
-
-    // JSON objects
-    if (req.body.working_hours !== undefined) {
-      fields.working_hours = req.body.working_hours;
-    }
-    if (req.body.theme_settings !== undefined) {
-      fields.theme_settings = req.body.theme_settings;
-    }
-
-    const updated = await RestaurantProfileModel.update(restaurant.id, fields);
+    const updated = await RestaurantProfileModel.updateProfile(restaurant.id, fields);
 
     return res.status(200).json({
       success: true,
-      message: 'Restaurant profile updated successfully.',
+      message: 'Profile updated successfully.',
       data:    updated,
     });
 
-  } catch (err) {
-    next(err);
-  }
+  } catch (err) { next(err); }
+};
+
+// ─────────────────────────────────────────────
+// getBranding
+// GET /api/restaurant/profile/branding
+// ─────────────────────────────────────────────
+
+const getBranding = async (req, res, next) => {
+  try {
+    const restaurant = await getRestaurantForUser(req.user.id);
+    if (!restaurant) {
+      return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
+    }
+
+    let profile = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
+    if (!profile) profile = await RestaurantProfileModel.create(restaurant.id);
+
+    const branding = {
+      theme_id:         profile.theme_id,
+      theme_mode:       profile.theme_mode,
+      primary_color:    profile.primary_color,
+      secondary_color:  profile.secondary_color,
+      accent_color:     profile.accent_color,
+      background_color: profile.background_color,
+      text_color:       profile.text_color,
+    };
+
+    return res.status(200).json({
+      success: true,
+      message: 'Branding retrieved successfully.',
+      data:    branding,
+    });
+
+  } catch (err) { next(err); }
+};
+
+// ─────────────────────────────────────────────
+// updateBranding
+// PUT /api/restaurant/profile/branding
+// ─────────────────────────────────────────────
+
+const updateBranding = async (req, res, next) => {
+  try {
+    const restaurant = await getRestaurantForUser(req.user.id);
+    if (!restaurant) {
+      return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
+    }
+
+    const validationError = validateBranding(req.body);
+    if (validationError) {
+      return res.status(400).json({ success: false, message: validationError });
+    }
+
+    let existing = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
+    if (!existing) await RestaurantProfileModel.create(restaurant.id);
+
+    const fields = {};
+    const brandingKeys = [
+      'theme_id','theme_mode',
+      'primary_color','secondary_color','accent_color',
+      'background_color','text_color',
+    ];
+    for (const key of brandingKeys) {
+      if (req.body[key] !== undefined) fields[key] = req.body[key];
+    }
+
+    const updated = await RestaurantProfileModel.updateBranding(restaurant.id, fields);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Branding updated successfully.',
+      data:    updated,
+    });
+
+  } catch (err) { next(err); }
+};
+
+// ─────────────────────────────────────────────
+// getWorkingHours
+// GET /api/restaurant/profile/hours
+// ─────────────────────────────────────────────
+
+const getWorkingHours = async (req, res, next) => {
+  try {
+    const restaurant = await getRestaurantForUser(req.user.id);
+    if (!restaurant) {
+      return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
+    }
+
+    let profile = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
+    if (!profile) profile = await RestaurantProfileModel.create(restaurant.id);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Working hours retrieved successfully.',
+      data: {
+        working_hours: profile.working_hours || null,
+        is_open:       profile.is_open,
+      },
+    });
+
+  } catch (err) { next(err); }
+};
+
+// ─────────────────────────────────────────────
+// updateWorkingHours
+// PUT /api/restaurant/profile/hours
+// ─────────────────────────────────────────────
+
+const updateWorkingHours = async (req, res, next) => {
+  try {
+    const restaurant = await getRestaurantForUser(req.user.id);
+    if (!restaurant) {
+      return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
+    }
+
+    const validationError = validateWorkingHours(req.body);
+    if (validationError) {
+      return res.status(400).json({ success: false, message: validationError });
+    }
+
+    let existing = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
+    if (!existing) await RestaurantProfileModel.create(restaurant.id);
+
+    const fields = {};
+    if (req.body.working_hours !== undefined) fields.working_hours = req.body.working_hours;
+    if (req.body.is_open       !== undefined) fields.is_open       = req.body.is_open;
+
+    const updated = await RestaurantProfileModel.updateWorkingHours(restaurant.id, fields);
+
+    return res.status(200).json({
+      success: true,
+      message: 'Working hours updated successfully.',
+      data: {
+        working_hours: updated.working_hours,
+        is_open:       updated.is_open,
+      },
+    });
+
+  } catch (err) { next(err); }
 };
 
 // ─────────────────────────────────────────────
@@ -282,38 +303,23 @@ const updateProfile = async (req, res, next) => {
 // POST /api/restaurant/profile/logo
 // ─────────────────────────────────────────────
 
-/**
- * Upload or replace the restaurant logo.
- * Old file is deleted when replacing.
- */
 const uploadLogo = async (req, res, next) => {
   try {
     if (!req.file) {
-      return res.status(400).json({
-        success: false,
-        message: 'No logo file provided. Include a file under the "logo" field.',
-      });
+      return res.status(400).json({ success: false, message: 'No logo file provided. Use field name "logo".' });
     }
 
     const restaurant = await getRestaurantForUser(req.user.id);
     if (!restaurant) {
-      deletePhysicalFile(buildFileUrl(req.file.filename), LOGO_DIR);
+      cleanupUpload(req.file);
       return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
     }
 
-    const existing = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
-    if (!existing) {
-      deletePhysicalFile(buildFileUrl(req.file.filename), LOGO_DIR);
-      return res.status(404).json({
-        success: false,
-        message: 'Restaurant profile not found. Create a profile first.',
-      });
-    }
+    let profile = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
+    if (!profile) profile = await RestaurantProfileModel.create(restaurant.id);
 
-    // Delete old logo if one exists
-    if (existing.logo_url) {
-      deletePhysicalFile(existing.logo_url, LOGO_DIR);
-    }
+    // Delete old logo file if one exists
+    if (profile.logo_url) deletePhysicalFile(profile.logo_url, LOGO_DIR);
 
     const logoUrl = buildFileUrl(req.file.filename);
     const updated = await RestaurantProfileModel.updateLogo(restaurant.id, logoUrl);
@@ -321,64 +327,11 @@ const uploadLogo = async (req, res, next) => {
     return res.status(200).json({
       success: true,
       message: 'Logo uploaded successfully.',
-      data: { id: updated.id, logo_url: updated.logo_url },
+      data:    { id: updated.id, logo_url: updated.logo_url },
     });
 
   } catch (err) {
-    if (req.file) deletePhysicalFile(buildFileUrl(req.file.filename), LOGO_DIR);
-    next(err);
-  }
-};
-
-// ─────────────────────────────────────────────
-// uploadCoverImage
-// POST /api/restaurant/profile/cover-image
-// ─────────────────────────────────────────────
-
-/**
- * Upload or replace the restaurant cover image.
- * Old file is deleted when replacing.
- */
-const uploadCoverImage = async (req, res, next) => {
-  try {
-    if (!req.file) {
-      return res.status(400).json({
-        success: false,
-        message: 'No cover image provided. Include a file under the "cover_image" field.',
-      });
-    }
-
-    const restaurant = await getRestaurantForUser(req.user.id);
-    if (!restaurant) {
-      deletePhysicalFile(buildFileUrl(req.file.filename), COVER_DIR);
-      return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
-    }
-
-    const existing = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
-    if (!existing) {
-      deletePhysicalFile(buildFileUrl(req.file.filename), COVER_DIR);
-      return res.status(404).json({
-        success: false,
-        message: 'Restaurant profile not found. Create a profile first.',
-      });
-    }
-
-    // Delete old cover image if one exists
-    if (existing.cover_image_url) {
-      deletePhysicalFile(existing.cover_image_url, COVER_DIR);
-    }
-
-    const coverUrl = buildFileUrl(req.file.filename);
-    const updated  = await RestaurantProfileModel.updateCoverImage(restaurant.id, coverUrl);
-
-    return res.status(200).json({
-      success: true,
-      message: 'Cover image uploaded successfully.',
-      data: { id: updated.id, cover_image_url: updated.cover_image_url },
-    });
-
-  } catch (err) {
-    if (req.file) deletePhysicalFile(buildFileUrl(req.file.filename), COVER_DIR);
+    cleanupUpload(req.file);
     next(err);
   }
 };
@@ -396,33 +349,61 @@ const deleteLogo = async (req, res, next) => {
     }
 
     const profile = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
-    if (!profile) {
-      return res.status(404).json({ success: false, message: 'Restaurant profile not found.' });
-    }
-
-    if (!profile.logo_url) {
-      return res.status(404).json({ success: false, message: 'This restaurant has no logo.' });
+    if (!profile || !profile.logo_url) {
+      return res.status(404).json({ success: false, message: 'No logo found for this restaurant.' });
     }
 
     deletePhysicalFile(profile.logo_url, LOGO_DIR);
     await RestaurantProfileModel.removeLogo(restaurant.id);
 
+    return res.status(200).json({ success: true, message: 'Logo deleted successfully.' });
+
+  } catch (err) { next(err); }
+};
+
+// ─────────────────────────────────────────────
+// uploadCover
+// POST /api/restaurant/profile/cover
+// ─────────────────────────────────────────────
+
+const uploadCover = async (req, res, next) => {
+  try {
+    if (!req.file) {
+      return res.status(400).json({ success: false, message: 'No cover image provided. Use field name "cover".' });
+    }
+
+    const restaurant = await getRestaurantForUser(req.user.id);
+    if (!restaurant) {
+      cleanupUpload(req.file);
+      return res.status(404).json({ success: false, message: 'Restaurant account not found.' });
+    }
+
+    let profile = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
+    if (!profile) profile = await RestaurantProfileModel.create(restaurant.id);
+
+    if (profile.cover_url) deletePhysicalFile(profile.cover_url, COVER_DIR);
+
+    const coverUrl = buildFileUrl(req.file.filename);
+    const updated  = await RestaurantProfileModel.updateCover(restaurant.id, coverUrl);
+
     return res.status(200).json({
       success: true,
-      message: 'Logo deleted successfully.',
+      message: 'Cover image uploaded successfully.',
+      data:    { id: updated.id, cover_url: updated.cover_url },
     });
 
   } catch (err) {
+    cleanupUpload(req.file);
     next(err);
   }
 };
 
 // ─────────────────────────────────────────────
-// deleteCoverImage
-// DELETE /api/restaurant/profile/cover-image
+// deleteCover
+// DELETE /api/restaurant/profile/cover
 // ─────────────────────────────────────────────
 
-const deleteCoverImage = async (req, res, next) => {
+const deleteCover = async (req, res, next) => {
   try {
     const restaurant = await getRestaurantForUser(req.user.id);
     if (!restaurant) {
@@ -430,33 +411,27 @@ const deleteCoverImage = async (req, res, next) => {
     }
 
     const profile = await RestaurantProfileModel.findByRestaurantId(restaurant.id);
-    if (!profile) {
-      return res.status(404).json({ success: false, message: 'Restaurant profile not found.' });
+    if (!profile || !profile.cover_url) {
+      return res.status(404).json({ success: false, message: 'No cover image found for this restaurant.' });
     }
 
-    if (!profile.cover_image_url) {
-      return res.status(404).json({ success: false, message: 'This restaurant has no cover image.' });
-    }
+    deletePhysicalFile(profile.cover_url, COVER_DIR);
+    await RestaurantProfileModel.removeCover(restaurant.id);
 
-    deletePhysicalFile(profile.cover_image_url, COVER_DIR);
-    await RestaurantProfileModel.removeCoverImage(restaurant.id);
+    return res.status(200).json({ success: true, message: 'Cover image deleted successfully.' });
 
-    return res.status(200).json({
-      success: true,
-      message: 'Cover image deleted successfully.',
-    });
-
-  } catch (err) {
-    next(err);
-  }
+  } catch (err) { next(err); }
 };
 
 module.exports = {
-  createProfile,
   getProfile,
   updateProfile,
+  getBranding,
+  updateBranding,
+  getWorkingHours,
+  updateWorkingHours,
   uploadLogo,
-  uploadCoverImage,
   deleteLogo,
-  deleteCoverImage,
+  uploadCover,
+  deleteCover,
 };
